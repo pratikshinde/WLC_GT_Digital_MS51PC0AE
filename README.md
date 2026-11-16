@@ -285,11 +285,21 @@ The firmware has recently undergone a comprehensive stability and logic audit to
     - Direct CT dry-run fault registration: Integrated `dryRunState` detection under CT mode in `checkMotorOffConditions()`, immediately transitioning to `MOTOR_OFF_DRY_RUN_FAULT` once undercurrent persists beyond the confirmation duration (~4.5s out-of-band relative to set reference current).
     - Guarded sensor-based secondary dry run timeout checks in `StateHandler_SecondaryDryRunCheck()` to only apply when CT is disabled (`!GlobalSettings.ctEnable`), while unifying dry-run failover and fault handling for both CT-based and sensor-based modes.
 - **Live Reference Current Capture (One-Touch Amps Setting via ON Button)**:
-    - Added one-touch reference current setting during active motor running in primary dry-run check state (`MOTOR_ON_PRIMARY_DRY_RUN_CHECK`).
+    - Added one-touch reference current setting during active motor running in primary and secondary dry-run check states (`MOTOR_ON_PRIMARY_DRY_RUN_CHECK` and `MOTOR_ON_SECONDARY_DRY_CHECK`).
     - When the alternating TM1637 display screen shows the live motor current (`AMP` / `AM1` / `AM2`), pressing the **ON button** (SW1) instantly captures the real-time RMS current as the reference current threshold (`AM1` for Motor 1 or single-motor, `AM2` for Motor 2).
     - Rounded automatically to the nearest 0.1A before saving (e.g., 5.67A rounds to 5.7A).
     - Automatically persists new reference settings to DataFlash EEPROM (`writeSettingEEPROM()`) and outputs serial confirmation.
-    - Displays a 3-second visual confirmation on the TM1637 display (`AMP`/`AM1`/`AM2` on Line 1, captured value on Line 2) before resuming normal cyclic monitoring.
+    - Displays `"REF"` / `"SET"` on the TM1637 display for 1.5 seconds followed by the saved channel (`AMP`/`AM1`/`AM2`) and value for 1.5 seconds before resuming normal cyclic monitoring.
+
+### Changes Made on November 16, 2026 (2026-11-16)
+
+- **Live Reference Current Capture State & `"REF SET"` Display Feedback**:
+    - Extended live reference current capture in `Handle_ButtonPresses()` to work in `MOTOR_ON_SECONDARY_DRY_CHECK` as well as `MOTOR_ON_PRIMARY_DRY_RUN_CHECK`, since CT mode transitions to secondary dry-run check immediately after startup while `dryRunState == 0`.
+    - Added explicit `"REF"` (Line 1) / `"SET"` (Line 2) visual confirmation for 1.5 seconds upon saving reference current via the ON button, followed by 1.5 seconds showing the target channel (`AM1` / `AM2` / `AMP`) and saved current value.
+- **Motor 2 CT Channel Detection & Dry-Run Fault Fix**:
+    - Replaced direct GPIO pin reads (`O_RLY_2 || O_RLY_3` and `O_RLY_0 || O_RLY_1`) with `runningMotor == 2` and `runningMotor == 1` across `updateSensorLED()`, `Handle_ButtonPresses()`, `StateHandler_PrimaryDryRunCheck()`, `StateHandler_SecondaryDryRunCheck()`, and `checkMotorOffConditions()`. Reading `O_RLY_2` (`P2.4`) on the 8051 returned `0` after the start pulse ended due to external BJT base clamping, which previously caused Motor 2 to use `referenceCurrent1` (`AM1`) instead of `referenceCurrent2` (`AM2`) and prevented `motor2FaultFlag` from being set.
+    - Updated dual-motor dry-run fault handling in `StateHandler_PrimaryDryRunCheck()`, `StateHandler_SecondaryDryRunCheck()`, and `startSelectedMotor()` (`MOTOR_MODE_ACO`) so that if Motor 2 faults while the sump is empty (`sumpLevel <= 25`), the system immediately transitions to `MOTOR_OFF_DRY_RUN_FAULT` (`RS2` countdown and buzzer).
+
 
 
 

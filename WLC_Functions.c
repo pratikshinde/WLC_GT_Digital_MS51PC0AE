@@ -711,7 +711,7 @@ void updateSensorLED(void)
 #ifndef MINIMUM_FUNCTIONALITY
         if (GlobalSettings.dualMotorEnable)
         {
-            if (O_RLY_2 || O_RLY_3)
+            if (runningMotor == 2)
             {
                 motor_channel = 2;
             }
@@ -1949,7 +1949,7 @@ static void Handle_ButtonPresses(void)
     if (switch_val == 1) // Motor On Button Pressed, It will also clear dry run fault state
     {
         // Live Reference Current Capture: ON button during AMP display in Primary Dry Run Check
-        if (motorState && state == MOTOR_ON_PRIMARY_DRY_RUN_CHECK
+        if (motorState && (state == MOTOR_ON_PRIMARY_DRY_RUN_CHECK || state == MOTOR_ON_SECONDARY_DRY_CHECK)
             && currentDisplayPhase == 2
             && GlobalSettings.ctEnable && currentRMS > 0)
         {
@@ -1962,7 +1962,7 @@ static void Handle_ButtonPresses(void)
 #ifndef MINIMUM_FUNCTIONALITY
             if (GlobalSettings.dualMotorEnable)
             {
-                if (O_RLY_2 || O_RLY_3)
+                if (runningMotor == 2)
                     motor_channel = 2;
             }
 #endif
@@ -1970,11 +1970,30 @@ static void Handle_ButtonPresses(void)
             if (motor_channel == 2)
             {
                 GlobalSettings.referenceCurrent2 = captured_current;
-                TM1637_WriteString(1, "AM2");
             }
             else
             {
                 GlobalSettings.referenceCurrent1 = captured_current;
+            }
+
+            printf("\r\nRef Current Set: %0.1fA (M%d)", captured_current, (int)motor_channel);
+            writeSettingEEPROM();
+
+            // Notify user with "REF SET" on display
+            TM1637_WriteString(1, "REF");
+            TM1637_WriteString(2, "SET");
+            {
+                unsigned long confirm_ticks = getTicks100ms();
+                while ((getTicks100ms() - confirm_ticks) < 15) ; // 1.5 seconds "REF SET"
+            }
+
+            // Show saved channel and value on display
+            if (motor_channel == 2)
+            {
+                TM1637_WriteString(1, "AM2");
+            }
+            else
+            {
 #ifndef MINIMUM_FUNCTIONALITY
                 if (GlobalSettings.dualMotorEnable)
                     TM1637_WriteString(1, "AM1");
@@ -1982,19 +2001,11 @@ static void Handle_ButtonPresses(void)
 #endif
                     TM1637_WriteString(1, "AMP");
             }
-
-            // Show saved value on display
             {
                 unsigned int disp_val = (unsigned int)(captured_current * 10.0f);
-                TM1637_WriteNumberCurrent(2, disp_val);
-            }
-            printf("\r\nRef Current Set: %0.1fA (M%d)", captured_current, (int)motor_channel);
-            writeSettingEEPROM();
-
-            // 3-second confirmation display
-            {
                 unsigned long confirm_ticks = getTicks100ms();
-                while ((getTicks100ms() - confirm_ticks) < 30) ; // 30 * 100ms = 3 seconds
+                TM1637_WriteNumberCurrent(2, disp_val);
+                while ((getTicks100ms() - confirm_ticks) < 15) ; // 1.5 seconds saved value
             }
         }
         else if ((GlobalSettings.workMode == WORKING_MODE_AUTO) && (state != MOTOR_ON_SECONDARY_DRY_CHECK))
@@ -2183,12 +2194,12 @@ static void StateHandler_PrimaryDryRunCheck(void)
                 {
                     if (GlobalSettings.dualMotorEnable)
                     {
-                        if (O_RLY_0 || O_RLY_1)
+                        if (runningMotor == 1)
                         {
                             motor1FaultFlag = 1;
                             lastDryRunMotor = 1;
                         }
-                        if (O_RLY_2 || O_RLY_3)
+                        if (runningMotor == 2)
                         {
                             motor2FaultFlag = 1;
                             lastDryRunMotor = 2;
@@ -2205,7 +2216,9 @@ static void StateHandler_PrimaryDryRunCheck(void)
                             state = MOTOR_OFF_DRY_RUN_FAULT;
                             printf("\r\nDry Run Fault (Non-Alternating Mode)");
                         }
-                        else if (motor1FaultFlag && motor2FaultFlag)
+                        else if ((motor1FaultFlag && motor2FaultFlag) ||
+                                 (motor2FaultFlag && sumpLevel <= 25) ||
+                                 (motor1FaultFlag && GlobalSettings.motorMode == MOTOR_MODE_SAL && sumpLevel <= 25))
                         {
                             state = MOTOR_OFF_DRY_RUN_FAULT;
                             printf("\r\nAll Motors Failed");
@@ -2323,12 +2336,12 @@ static void StateHandler_SecondaryDryRunCheck(void)
         {
             if (GlobalSettings.dualMotorEnable)
             {
-                if (O_RLY_0 || O_RLY_1)
+                if (runningMotor == 1)
                 {
                     motor1FaultFlag = 1;
                     lastDryRunMotor = 1;
                 }
-                if (O_RLY_2 || O_RLY_3)
+                if (runningMotor == 2)
                 {
                     motor2FaultFlag = 1;
                     lastDryRunMotor = 2;
@@ -2345,7 +2358,9 @@ static void StateHandler_SecondaryDryRunCheck(void)
                     state = MOTOR_OFF_DRY_RUN_FAULT;
                     printf("\r\nDry Run Fault (Non-Alternating Mode)");
                 }
-                else if (motor1FaultFlag && motor2FaultFlag)
+                else if ((motor1FaultFlag && motor2FaultFlag) ||
+                         (motor2FaultFlag && sumpLevel <= 25) ||
+                         (motor1FaultFlag && GlobalSettings.motorMode == MOTOR_MODE_SAL && sumpLevel <= 25))
                 {
                     state = MOTOR_OFF_DRY_RUN_FAULT;
                     printf("\r\nDry Run Fault All");
@@ -2705,9 +2720,7 @@ void startSelectedMotor(void)
                 }
                 else
                 {
-                    state = MOTOR_OFF_RESET_DELAY;
-                    motorResetTicks = getTicks100ms();
-                    enableMotorOffTimer(GlobalSettings.dryRunReset ? GlobalSettings.dryRunReset : 2);
+                    state = MOTOR_OFF_DRY_RUN_FAULT;
                 }
             }
             else if (motor1FaultFlag && motor2FaultFlag)
@@ -3345,9 +3358,9 @@ unsigned int checkMotorOffConditions(void)
 #ifndef MINIMUM_FUNCTIONALITY
         if (GlobalSettings.dualMotorEnable && GlobalSettings.sumpType == 2)
         {
-            if ((O_RLY_0 || O_RLY_1) && !GlobalSensorCount.stateS25 && !GlobalSensorCount.stateS50)
+            if (runningMotor == 1 && !GlobalSensorCount.stateS25 && !GlobalSensorCount.stateS50)
                 sourceEmpty = 1;
-            else if ((O_RLY_2 || O_RLY_3) && !GlobalSensorCount.stateS75 && !GlobalSensorCount.stateS100)
+            else if (runningMotor == 2 && !GlobalSensorCount.stateS75 && !GlobalSensorCount.stateS100)
                 sourceEmpty = 1;
         }
         else
