@@ -146,6 +146,7 @@ Accessible via the onboard UI (SET button):
 | **DTK** | Dual Tank Mode | ENA (Enable) / DIS (Disable) |
 | **SUM** | Sump Type | BOR (Bore only), 1 (Single), 2 (Dual) |
 | **MO1 / MF1** | Motor 1 Timing | On Time / Off Timer (Minutes) |
+| **OTF** | Off-Time First | ENA (OFF → ON, default) / DIS (ON → OFF) |
 | **VOL / VOH** | AC Voltage Range | Min/Max trip points |
 | **OFF** | Off-time Tank Level | Level to trigger off-timer reset |
 | **RPL** | Relay Pulse | Duration for pulse-start starters |
@@ -299,6 +300,20 @@ The firmware has recently undergone a comprehensive stability and logic audit to
 - **Motor 2 CT Channel Detection & Dry-Run Fault Fix**:
     - Replaced direct GPIO pin reads (`O_RLY_2 || O_RLY_3` and `O_RLY_0 || O_RLY_1`) with `runningMotor == 2` and `runningMotor == 1` across `updateSensorLED()`, `Handle_ButtonPresses()`, `StateHandler_PrimaryDryRunCheck()`, `StateHandler_SecondaryDryRunCheck()`, and `checkMotorOffConditions()`. Reading `O_RLY_2` (`P2.4`) on the 8051 returned `0` after the start pulse ended due to external BJT base clamping, which previously caused Motor 2 to use `referenceCurrent1` (`AM1`) instead of `referenceCurrent2` (`AM2`) and prevented `motor2FaultFlag` from being set.
     - Updated dual-motor dry-run fault handling in `StateHandler_PrimaryDryRunCheck()`, `StateHandler_SecondaryDryRunCheck()`, and `startSelectedMotor()` (`MOTOR_MODE_ACO`) so that if Motor 2 faults while the sump is empty (`sumpLevel <= 25`), the system immediately transitions to `MOTOR_OFF_DRY_RUN_FAULT` (`RS2` countdown and buzzer).
+
+### Changes Made on December 3, 2026 (2026-12-03)
+
+- **Off-Time-First (`OTF`) Configurable Sequence (Single & Dual Motor)**:
+    - Added `GlobalSettings.offTimeFirst` (`OTF` in the `SET` configuration menu, placed right after `MF1`), enabled by default (`ENA`: OFF countdown first, then ON; configurable to `DIS` for traditional ON-then-OFF behavior).
+    - Added `getPendingMotorChannel()` and `requestMotorStart()` wired into `checkMotorOnConditions()` so that whenever a fill cycle is triggered (at boot or idle), the controller counts down the scheduled motor's configured off-time (`MF1` or `MF2`) before switching the motor ON.
+    - Displays remaining pre-start off-time on the TM1637 rolling display (`OFF` in single-motor mode, `OF1` / `OF2` in dual-motor mode).
+    - Updated `StateHandler_MotorOff()` to return directly to `MOTOR_OFF_SYSTEM_IDLE` when `OTF = ENA` to avoid double OFF countdowns, while preserving immediate manual startup via the `SW1` (ON) button and Manual mode.
+- **Motor Off-Timer Power-Cut Resume Fixes**:
+    - Fixed `enableMotorOffTimer()` to store `(long)offTime * 60` (seconds) rather than raw minutes in DataFlash EEPROM (`0x7F80`), ensuring accurate recovery if power fails during the first minute of a countdown.
+    - Initialized `motorResetTicks = getTicks100ms()` in `StateHandler_BootStart()` when resuming a persisted off-timer so power-on delay elapsed time is not subtracted from remaining off-time.
+- **ROM Optimization & Code Deduplication**:
+    - Consolidated duplicated display, relay settling, and dry-run trip routines (`displayEditParamValue()`, `displaySumpStatus()`, `displayRunningMotorLabel()`, `finishMotorOn()`, `settleDisplayAfterRelay()`, and `handleDryRunTrip()`), keeping both full dual-motor and single-motor builds within the 32 KB flash budget with 0 errors and 0 warnings.
+
 
 
 

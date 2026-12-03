@@ -43,6 +43,7 @@ struct
     float referenceCurrent2;
     unsigned char transformerType; // 0: 12-0-12 (center tap), 1: 12-0-12-0 (dual output)
     unsigned char voltageLimitEnable; // 0: Disable, 1: Enable
+    unsigned char offTimeFirst;       // 0: ON then OFF, 1: OFF then ON (default)
     unsigned int state2;
 } GlobalSettings;
 
@@ -99,6 +100,11 @@ static void resetCTProtection(void)
 // ALT Mode: Per-motor independent rest tracking
 unsigned char motor1InRest = 0, motor2InRest = 0;
 unsigned long motor1RestStartTicks = 0, motor2RestStartTicks = 0;
+
+// Off-Time-First (OTF) mode pre-start delay tracking
+unsigned char preStartOffDone = 0;
+unsigned char preStartOffMotor = 0;
+unsigned char preStartOffFromBoot = 0;
 
 unsigned long buzzerTank_ticks_100ms, buzzerSump_ticks_100ms, motorElapsedTicks, motorResetTicks, voltageFaultTicks;
 static unsigned char dryRunBuzzerActive = 0;
@@ -232,7 +238,20 @@ static void displayOffTimeRolling(unsigned char slot)
     }
     else if (state == MOTOR_OFF_RESET_DELAY)
     {
-        TM1637_WriteString(1, "OFF");
+#ifndef MINIMUM_FUNCTIONALITY
+        if (GlobalSettings.dualMotorEnable && GlobalSettings.offTimeFirst && preStartOffMotor == 1)
+        {
+            TM1637_WriteString(1, "OF1");
+        }
+        else if (GlobalSettings.dualMotorEnable && GlobalSettings.offTimeFirst && preStartOffMotor == 2)
+        {
+            TM1637_WriteString(1, "OF2");
+        }
+        else
+#endif
+        {
+            TM1637_WriteString(1, "OFF");
+        }
         TM1637_WriteNumberDP(2, getRemainingOffTime());
     }
     else
@@ -240,6 +259,63 @@ static void displayOffTimeRolling(unsigned char slot)
         TM1637_WriteString(1, "MOT");
         TM1637_WriteNumberDP(2, motorRunTimeMinutes);
     }
+}
+
+static void displaySumpStatus(void)
+{
+    if (GlobalSettings.sumpType == 0)
+    {
+        TM1637_WriteString(2, "BOR");
+    }
+#ifndef MINIMUM_FUNCTIONALITY
+    else if (GlobalSettings.sumpType == 2)
+    {
+        displayDualSumpRolling();
+    }
+#endif
+    else
+    {
+#ifndef MINIMUM_FUNCTIONALITY
+        if (GlobalSettings.dualMotorEnable && (GlobalSettings.motorMode == MOTOR_MODE_ACO || GlobalSettings.motorMode == MOTOR_MODE_BOR) && runningMotor == 2)
+        {
+            TM1637_WriteString(2, "BOR");
+        }
+        else
+#endif
+        {
+            TM1637_WriteNumber(2, sumpLevel);
+        }
+    }
+}
+
+static void displayRunningMotorLabel(unsigned char dualTank)
+{
+    if (dryRunBuzzerActive && lastDryRunMotor != 0)
+    {
+        TM1637_WriteString(1, (lastDryRunMotor == 2) ? "RS2" : "RS1");
+    }
+    else
+    {
+#ifndef MINIMUM_FUNCTIONALITY
+        if (GlobalSettings.dualMotorEnable)
+        {
+            if (GlobalSettings.motorMode == MOTOR_MODE_COM)
+                TM1637_WriteString(1, (runningMotor == 2) ? "BTS" : "STT");
+            else if (GlobalSettings.motorMode == MOTOR_MODE_ALT)
+                TM1637_WriteString(1, (runningMotor == 2) ? "M2T" : "M1T");
+            else
+                TM1637_WriteString(1, (runningMotor == 2) ? "MO2" : "MO1");
+        }
+        else
+#endif
+        {
+            if (dualTank)
+                TM1637_WriteString(1, "MOT");
+            else
+                TM1637_WriteNumber(1, tankLevel);
+        }
+    }
+    TM1637_WriteNumberDP(2, motorRunTimeMinutes);
 }
 
 void refreshCurrentDisplay(void)
@@ -309,29 +385,7 @@ void refreshCurrentDisplay(void)
         else
         {
             TM1637_WriteNumber(1, tankLevel);
-            if (GlobalSettings.sumpType == 0)
-            {
-                TM1637_WriteString(2, "BOR");
-            }
-#ifndef MINIMUM_FUNCTIONALITY
-            else if (GlobalSettings.sumpType == 2)
-            {
-                displayDualSumpRolling();
-            }
-#endif
-            else
-            {
-#ifndef MINIMUM_FUNCTIONALITY
-                if (GlobalSettings.dualMotorEnable && (GlobalSettings.motorMode == MOTOR_MODE_ACO || GlobalSettings.motorMode == MOTOR_MODE_BOR) && runningMotor == 2)
-                {
-                    TM1637_WriteString(2, "BOR");
-                }
-                else
-#endif
-                {
-                    TM1637_WriteNumber(2, sumpLevel);
-                }
-            }
+            displaySumpStatus();
         }
     }
     else if (state == MOTOR_OFF_VOLTAGE_FAULT)
@@ -366,74 +420,11 @@ void refreshCurrentDisplay(void)
                     }
                     else if (showAltDisplay == 1)
                     {
-                        if (dryRunBuzzerActive && lastDryRunMotor != 0)
-                        {
-                            if (lastDryRunMotor == 1)
-                                TM1637_WriteString(1, "RS1");
-                            else if (lastDryRunMotor == 2)
-                                TM1637_WriteString(1, "RS2");
-                        }
-                        else
-                        {
-#ifndef MINIMUM_FUNCTIONALITY
-                            if (GlobalSettings.dualMotorEnable)
-                            {
-                                if (GlobalSettings.motorMode == MOTOR_MODE_COM)
-                                {
-                                    if (runningMotor == 2)
-                                        TM1637_WriteString(1, "BTS");
-                                    else
-                                        TM1637_WriteString(1, "STT");
-                                }
-                                else if (GlobalSettings.motorMode == MOTOR_MODE_ALT) // ALT
-                                {
-                                    if (runningMotor == 2)
-                                        TM1637_WriteString(1, "M2T");
-                                    else
-                                        TM1637_WriteString(1, "M1T");
-                                }
-                                else // ACO, SUM, BOR
-                                {
-                                    if (runningMotor == 2)
-                                        TM1637_WriteString(1, "MO2");
-                                    else
-                                        TM1637_WriteString(1, "MO1");
-                                }
-                            }
-                            else
-#endif
-                            {
-                                // Clear top line if single motor to make it look clean if needed or show tank level
-                                TM1637_WriteNumber(1, tankLevel);
-                            }
-                        }
-                        TM1637_WriteNumberDP(2, motorRunTimeMinutes);
+                        displayRunningMotorLabel(0);
                     }
                     else
                     {
-                        if (GlobalSettings.sumpType == 0)
-                        {
-                            TM1637_WriteString(2, "BOR");
-                        }
-#ifndef MINIMUM_FUNCTIONALITY
-                        else if (GlobalSettings.sumpType == 2)
-                        {
-                            displayDualSumpRolling();
-                        }
-#endif
-                        else
-                        {
-#ifndef MINIMUM_FUNCTIONALITY
-                            if (GlobalSettings.dualMotorEnable && (GlobalSettings.motorMode == MOTOR_MODE_ACO || GlobalSettings.motorMode == MOTOR_MODE_BOR) && runningMotor == 2)
-                            {
-                                TM1637_WriteString(2, "BOR");
-                            }
-                            else
-#endif
-                            {
-                                TM1637_WriteNumber(2, sumpLevel);
-                            }
-                        }
+                        displaySumpStatus();
                     }
                 }
                 else
@@ -448,29 +439,7 @@ void refreshCurrentDisplay(void)
                     }
                     else
                     {
-                        if (GlobalSettings.sumpType == 0)
-                        {
-                            TM1637_WriteString(2, "BOR");
-                        }
-#ifndef MINIMUM_FUNCTIONALITY
-                        else if (GlobalSettings.sumpType == 2)
-                        {
-                            displayDualSumpRolling();
-                        }
-#endif
-                        else
-                        {
-#ifndef MINIMUM_FUNCTIONALITY
-                            if (GlobalSettings.dualMotorEnable && (GlobalSettings.motorMode == MOTOR_MODE_ACO || GlobalSettings.motorMode == MOTOR_MODE_BOR) && runningMotor == 2)
-                            {
-                                TM1637_WriteString(2, "BOR");
-                            }
-                            else
-#endif
-                            {
-                                TM1637_WriteNumber(2, sumpLevel);
-                            }
-                        }
+                        displaySumpStatus();
                     }
                 }
             }
@@ -506,75 +475,13 @@ void refreshCurrentDisplay(void)
                             TM1637_WriteNumber(1, 0);
                     }
 
-                    if (GlobalSettings.sumpType == 0)
-                    {
-                        TM1637_WriteString(2, "BOR");
-                    }
-#ifndef MINIMUM_FUNCTIONALITY
-                    else if (GlobalSettings.sumpType == 2)
-                    {
-                        displayDualSumpRolling();
-                    }
-#endif
-                    else
-                    {
-#ifndef MINIMUM_FUNCTIONALITY
-                        if (GlobalSettings.dualMotorEnable && (GlobalSettings.motorMode == MOTOR_MODE_ACO || GlobalSettings.motorMode == MOTOR_MODE_BOR) && runningMotor == 2)
-                        {
-                            TM1637_WriteString(2, "BOR");
-                        }
-                        else
-#endif
-                        {
-                            TM1637_WriteNumber(2, sumpLevel);
-                        }
-                    }
+                    displaySumpStatus();
                 }
                 else if (showAltDisplay == 1)
                 {
                     if (motorState)
                     {
-                        if (dryRunBuzzerActive && lastDryRunMotor != 0)
-                        {
-                            if (lastDryRunMotor == 1)
-                                TM1637_WriteString(1, "RS1");
-                            else if (lastDryRunMotor == 2)
-                                TM1637_WriteString(1, "RS2");
-                        }
-                        else
-                        {
-#ifndef MINIMUM_FUNCTIONALITY
-                            if (GlobalSettings.dualMotorEnable)
-                            {
-                                if (GlobalSettings.motorMode == MOTOR_MODE_COM)
-                                {
-                                    if (runningMotor == 2)
-                                        TM1637_WriteString(1, "BTS");
-                                    else
-                                        TM1637_WriteString(1, "STT");
-                                }
-                                else if (GlobalSettings.motorMode == MOTOR_MODE_ALT) // ALT
-                                {
-                                    if (runningMotor == 2)
-                                        TM1637_WriteString(1, "M2T");
-                                    else
-                                        TM1637_WriteString(1, "M1T");
-                                }
-                                else // ACO, SUM, BOR
-                                {
-                                    if (runningMotor == 2)
-                                        TM1637_WriteString(1, "MO2");
-                                    else
-                                        TM1637_WriteString(1, "MO1");
-                                }
-                            }
-                            else
-#endif
-                            {
-                                TM1637_WriteString(1, "MOT");
-                            }
-                        }
-                        TM1637_WriteNumberDP(2, motorRunTimeMinutes);
+                        displayRunningMotorLabel(1);
                     }
                     else
                     {
@@ -1122,6 +1029,56 @@ static float editFloatParameter(const char *label, float current_val, float min_
     return count_val;
 }
 
+static void displayEditParamValue(unsigned int val, ParameterDisplayType dispType)
+{
+    static const char code * const motorModes[7] = {"ACO", "ALT", "SUM", "BOR", "COB", "ACC", "SAL"};
+    const char *str = 0;
+
+    if (dispType == DISP_NUMERIC)
+    {
+        TM1637_WriteNumber(2, val);
+        printf("%u", val);
+    }
+    else if (dispType == DISP_ENA_DIS)
+    {
+        str = val ? "ENA" : "DIS";
+    }
+    else if (dispType == DISP_DIS_ENA)
+    {
+        str = val ? "DIS" : "ENA";
+    }
+    else if (dispType == DISP_OLD_ELE)
+    {
+        str = val ? "ELE" : "OLD";
+    }
+    else if (dispType == DISP_SUMP_MODE)
+    {
+        if (val == 0)
+        {
+            str = "BOR";
+        }
+        else
+        {
+            TM1637_WriteNumber(2, val);
+            printf("%u", val);
+        }
+    }
+    else if (dispType == DISP_MOTOR_MODE)
+    {
+        str = (val < 7) ? motorModes[val] : "SUM";
+    }
+    else if (dispType == DISP_TRAFO)
+    {
+        str = val ? "DUL" : "CTP";
+    }
+
+    if (str != 0)
+    {
+        TM1637_WriteString(2, (char *)str);
+        printf("%s", str);
+    }
+}
+
 static unsigned int editParameter(const char *label, unsigned int current_val, unsigned int min_val, unsigned int max_val, unsigned int up_step, unsigned int down_step, ParameterDisplayType dispType)
 {
     unsigned int count_val;
@@ -1137,92 +1094,7 @@ static unsigned int editParameter(const char *label, unsigned int current_val, u
     {
         printf("\r\nSV %s ", label);
         TM1637_WriteString(1, (char *)label);
-        if (dispType == DISP_NUMERIC)
-        {
-            TM1637_WriteNumber(2, current_val);
-            printf("%d", current_val);
-        }
-        else if (dispType == DISP_ENA_DIS)
-        {
-            TM1637_WriteString(2, current_val ? "ENA" : "DIS");
-            printf("%s", current_val ? "Enabled" : "Disabled");
-        }
-        else if (dispType == DISP_DIS_ENA)
-        {
-            TM1637_WriteString(2, current_val ? "DIS" : "ENA");
-            printf("%s", current_val ? "Disabled" : "Enabled");
-        }
-        else if (dispType == DISP_OLD_ELE)
-        {
-            TM1637_WriteString(2, current_val ? "ELE" : "OLD");
-            printf("%s", current_val ? "ELECTRONIC" : "OLD");
-        }
-        else if (dispType == DISP_SUMP_MODE)
-        {
-            if (current_val == 0)
-            {
-                TM1637_WriteString(2, "BOR");
-                printf("BOR");
-            }
-            else
-            {
-                TM1637_WriteNumber(2, current_val);
-                printf("%d", current_val);
-            }
-        }
-        else if (dispType == DISP_MOTOR_MODE)
-        {
-            if (current_val == 0)
-            {
-                TM1637_WriteString(2, "ACO");
-                printf("ACO");
-            }
-            else if (current_val == 1)
-            {
-                TM1637_WriteString(2, "ALT");
-                printf("ALT");
-            }
-            else if (current_val == 2)
-            {
-                TM1637_WriteString(2, "SUM");
-                printf("SUM");
-            }
-            else if (current_val == 3)
-            {
-                TM1637_WriteString(2, "BOR");
-                printf("BO");
-            }
-            else if (current_val == 4)
-            {
-                TM1637_WriteString(2, "COB");
-                printf("COB");
-            }
-            else if (current_val == 5)
-            {
-                TM1637_WriteString(2, "ACC");
-                printf("ACC");
-            }
-            else if (current_val == 6)
-            {
-                TM1637_WriteString(2, "SAL");
-                printf("SAL");
-            }
-            else
-            {
-                TM1637_WriteString(2, "SUM");
-                printf("SUM");
-            }
-        }
-        else if (dispType == DISP_ENA_DIS) // Added this based on the instruction
-        {
-            TM1637_WriteString(2, current_val ? "ENA" : "DIS");
-            printf("%s", current_val ? "Enabled" : "Disabled");
-        }
-        else if (dispType == DISP_TRAFO)
-        {
-            TM1637_WriteString(2, current_val ? "DUL" : "CTP");
-            printf("%s", current_val ? "12-0-12-0" : "12-0-12");
-        }
+        displayEditParamValue(current_val, dispType);
     }
     count_val = current_val;
     option_select_ticks_100ms = getTicks100ms();
@@ -1302,102 +1174,7 @@ static unsigned int editParameter(const char *label, unsigned int current_val, u
             {
                 printf("\r\n%s ", label);
                 TM1637_WriteString(1, (char *)label);
-                if (dispType == DISP_NUMERIC)
-                {
-                    TM1637_WriteNumber(2, count_val);
-                    printf("%d", count_val);
-                }
-                else if (dispType == DISP_ENA_DIS)
-                {
-                    TM1637_WriteString(2, count_val ? "ENA" : "DIS");
-                    printf("%s", count_val ? "Enabled" : "Disabled");
-                }
-                else if (dispType == DISP_DIS_ENA)
-                {
-                    TM1637_WriteString(2, count_val ? "DIS" : "ENA");
-                    printf("%s", count_val ? "Disabled" : "Enabled");
-                }
-                else if (dispType == DISP_OLD_ELE)
-                {
-                    TM1637_WriteString(2, count_val ? "ELE" : "OLD");
-                    printf("%s", count_val ? "ELECTRONIC" : "OLD");
-                }
-                else if (dispType == DISP_SUMP_MODE)
-                {
-                    if (count_val == 0)
-                    {
-                        TM1637_WriteString(2, "BOR");
-                        printf("BOR");
-                    }
-                    else if (count_val == 1)
-                    {
-                        TM1637_WriteNumber(2, count_val);
-                        printf("1");
-                    }
-                    else if (count_val == 2)
-                    {
-                        TM1637_WriteNumber(2, count_val);
-                        printf("2");
-                    }
-                    else
-                    {
-                        TM1637_WriteNumber(2, count_val);
-                        printf("%d", count_val);
-                    }
-                }
-                else if (dispType == DISP_MOTOR_MODE)
-                {
-                    if (count_val == 0)
-                    {
-                        TM1637_WriteString(2, "ACO");
-                        printf("ACO");
-                    }
-                    else if (count_val == 1)
-                    {
-                        TM1637_WriteString(2, "ALT");
-                        printf("ALT");
-                    }
-                    else if (count_val == 2)
-                    {
-                        TM1637_WriteString(2, "SUM");
-                        printf("SO");
-                    }
-                    else if (count_val == 3)
-                    {
-                        TM1637_WriteString(2, "BOR");
-                        printf("BO");
-                    }
-                    else if (count_val == 4)
-                    {
-                        TM1637_WriteString(2, "COB");
-                        printf("COB");
-                    }
-                    else if (count_val == 5)
-                    {
-                        TM1637_WriteString(2, "ACC");
-                        printf("ACC");
-                    }
-                    else if (count_val == 6)
-                    {
-                        TM1637_WriteString(2, "SAL");
-                        printf("SAL");
-                    }
-                    else
-                    {
-                        TM1637_WriteString(2, "SUM");
-                        printf("SUM");
-                    }
-                }
-                else if (dispType == DISP_ENA_DIS)
-                {
-                    TM1637_WriteString(2, count_val ? "ENA" : "DIS");
-                    printf("%s", count_val ? "Enabled" : "Disabled");
-                }
-                else if (dispType == DISP_TRAFO)
-                {
-                    TM1637_WriteString(2, count_val ? "DUL" : "CTP");
-                    printf("%s", count_val ? "12-0-12-0" : "12-0-12");
-                }
+                displayEditParamValue(count_val, dispType);
             }
         }
     }
@@ -1436,6 +1213,7 @@ void configSettings(void)
 #endif
     GlobalSettings.motorOnTime1 = editParameter("MO1", GlobalSettings.motorOnTime1, 0, 999, 1, 1, DISP_NUMERIC);
     GlobalSettings.motorOffTime1 = editParameter("MF1", GlobalSettings.motorOffTime1, 0, 999, 1, 1, DISP_NUMERIC);
+    GlobalSettings.offTimeFirst = editParameter("OTF", GlobalSettings.offTimeFirst, 0, 1, 1, 1, DISP_ENA_DIS);
     GlobalSettings.voltageLimitEnable = editParameter("VLT", GlobalSettings.voltageLimitEnable, 0, 1, 1, 1, DISP_ENA_DIS);
     if (GlobalSettings.voltageLimitEnable == 1)
     {
@@ -1488,7 +1266,7 @@ void readSettingsEEPROM(void)
 
     if ((GlobalSettings.state == 1) && (GlobalSettings.state2 == 84))
     {
-        printf("\r\nSettings OK: DR:%d/%ld T:%d-%d M1:%d/%d M2:%d/%d V:%d-%d OFF:%d DM:%d MOD:%d SUM:%d CT:%d TRF:%d",
+        printf("\r\nSettings OK: DR:%d/%ld T:%d-%d M1:%d/%d M2:%d/%d V:%d-%d OFF:%d DM:%d MOD:%d SUM:%d CT:%d TRF:%d OTF:%d",
                GlobalSettings.dryRunTimeOut, GlobalSettings.dryRunReset,
                GlobalSettings.tankOnLevel, GlobalSettings.tankOffLevel,
                GlobalSettings.motorOnTime1, GlobalSettings.motorOffTime1,
@@ -1497,10 +1275,14 @@ void readSettingsEEPROM(void)
                GlobalSettings.offTimeTankOffLevel,
                (int)GlobalSettings.dualMotorEnable, (int)GlobalSettings.motorMode,
                (int)GlobalSettings.sumpType, (int)GlobalSettings.ctEnable,
-               (int)GlobalSettings.transformerType);
+               (int)GlobalSettings.transformerType, (int)GlobalSettings.offTimeFirst);
         if (GlobalSettings.voltageLimitEnable > 1)
         {
             GlobalSettings.voltageLimitEnable = 1; // Default to Enable if uninitialized in EEPROM
+        }
+        if (GlobalSettings.offTimeFirst > 1)
+        {
+            GlobalSettings.offTimeFirst = 1; // Default to OFF first, then ON
         }
 #ifdef MINIMUM_FUNCTIONALITY
         GlobalSettings.dualMotorEnable = 0;
@@ -1568,6 +1350,7 @@ void readSettingsEEPROM(void)
         GlobalSettings.referenceCurrent2 = 0.0f;
         GlobalSettings.transformerType = 0;      // Default: 12-0-12 center tap
         GlobalSettings.voltageLimitEnable = 0;   // Default: Volt Limit Enabled
+        GlobalSettings.offTimeFirst = 1;         // Default: OFF first, then ON
 
 #ifdef MINIMUM_FUNCTIONALITY
         GlobalSettings.dualMotorEnable = 0;
@@ -1660,7 +1443,7 @@ int getMotor2RemainingOffTime(void)
 
 int getRemainingOffTime(void)
 {
-    if (GlobalSettings.dualMotorEnable)
+    if (GlobalSettings.dualMotorEnable && !GlobalSettings.offTimeFirst)
     {
         int rem1 = getMotor1RemainingOffTime();
         int rem2 = getMotor2RemainingOffTime();
@@ -1672,17 +1455,21 @@ int getRemainingOffTime(void)
         if (motor2InRest) return rem2;
         return 0;
     }
-    return (motorOffTime_val - ((getTicks100ms() - motorResetTicks) / 10)) / 60;
+    {
+        long rem = (long)motorOffTime_val - (long)((getTicks100ms() - motorResetTicks) / 10);
+        if (rem < 0) rem = 0;
+        return (int)(rem / 60);
+    }
 }
 void enableMotorOffTimer(unsigned int offTime)
 {
     GlobalMotorOffTimeStruct.motorOffTimeEnabled = 1;
     GlobalMotorOffTimeStruct.state = 1;
     GlobalMotorOffTimeStruct.state2 = 39;
-    GlobalMotorOffTimeStruct.motorOffTimeRemainingTime = offTime;
+    GlobalMotorOffTimeStruct.motorOffTimeRemainingTime = (long)offTime * 60;
     writeSettingMotorOffRemainingEEPROM();
     motorOffTime_val = offTime * 60;
-    printf("\r\nVal:%d \r\n", motorOffTime_val);
+    printf("\r\nVal:%u \r\n", motorOffTime_val);
 }
 void disableMotorOffTimer(void)
 {
@@ -1693,6 +1480,28 @@ void disableMotorOffTimer(void)
     writeSettingMotorOffRemainingEEPROM();
     motorOffTime_val = 0;
     printf("\r\nVal:%d \r\n", motorOffTime_val);
+}
+
+static void settleDisplayAfterRelay(void)
+{
+    /* Relay switching causes inductive spikes / EMI that can corrupt the
+       bit-banged TM1637 protocol.  Wait for the noise to settle, then
+       re-initialise the display communication and push cached data. */
+    unsigned long settle = getTicks100ms();
+    while ((getTicks100ms() - settle) < 20) ; /* 200 ms settling delay */
+    TM1637_init(1, 5);
+    TM1637_Write6Digits();
+}
+
+static void finishMotorOn(unsigned char motorNum)
+{
+    motorState = 1;
+    runningMotor = motorNum;
+    motorOnIndicationFlag = motorRunningCount = motorOffInitFlag = dryRunResetInitFlag = 0;
+    motorOffBySensorFlag = 0;
+    motorElapsedTicks = getTicks100ms();
+    resetCTProtection();
+    settleDisplayAfterRelay();
 }
 
 void Motor1_On()
@@ -1760,26 +1569,7 @@ void Motor1_On()
         }
         /************************* For Old Starters Ends Here ********************************/
     }
-    motorState = 1;
-    runningMotor = 1;
-
-    motorOnIndicationFlag = motorRunningCount = motorOffInitFlag = dryRunResetInitFlag = 0;
-    motorOffBySensorFlag = 0;
-    motorElapsedTicks = getTicks100ms();
-    overCurrentStartTicks = 0;
-    underCurrentStartTicks = 0;
-    overCurrentFlag = 0;
-    dryRunState = 0;
-    resetMotorCurrentFilter();
-
-    /* Relay switching causes inductive spikes / EMI that can corrupt the
-       bit-banged TM1637 protocol.  Wait for the noise to settle, then
-       re-initialise the display communication and push cached data. */
-    {   unsigned long settle = getTicks100ms();
-        while ((getTicks100ms() - settle) < 20) ; /* 200 ms settling delay */
-    }
-    TM1637_init(1, 5);
-    TM1637_Write6Digits();
+    finishMotorOn(1);
 }
 
 #ifdef MINIMUM_FUNCTIONALITY
@@ -1851,26 +1641,7 @@ void Motor2_On()
         }
         /************************* For Old Starters Ends Here ********************************/
     }
-    motorState = 1; // This tracks if any motor is ON essentially
-    runningMotor = 2;
-
-    motorOnIndicationFlag = motorRunningCount = motorOffInitFlag = dryRunResetInitFlag = 0;
-    motorOffBySensorFlag = 0;
-    motorElapsedTicks = getTicks100ms();
-    overCurrentStartTicks = 0;
-    underCurrentStartTicks = 0;
-    overCurrentFlag = 0;
-    dryRunState = 0;
-    resetMotorCurrentFilter();
-
-    /* Relay switching causes inductive spikes / EMI that can corrupt the
-       bit-banged TM1637 protocol.  Wait for the noise to settle, then
-       re-initialise the display communication and push cached data. */
-    {   unsigned long settle = getTicks100ms();
-        while ((getTicks100ms() - settle) < 20) ; /* 200 ms settling delay */
-    }
-    TM1637_init(1, 5);
-    TM1637_Write6Digits();
+    finishMotorOn(2);
 }
 
 void Motor2_Off()
@@ -1891,15 +1662,7 @@ void Motor2_Off()
         // L_MOT2_ON = 0; // Not used/mapped
         motorResetTicks = getTicks100ms();
         resetCTProtection();
-
-        /* Relay switching causes inductive spikes / EMI that can corrupt the
-           bit-banged TM1637 protocol.  Wait for the noise to settle, then
-           re-initialise the display communication and push cached data. */
-        {   unsigned long settle = getTicks100ms();
-            while ((getTicks100ms() - settle) < 20) ; /* 200 ms settling delay */
-        }
-        TM1637_init(1, 5);
-        TM1637_Write6Digits();
+        settleDisplayAfterRelay();
     }
 }
 #endif
@@ -1915,20 +1678,8 @@ void Motor1_Off()
         runningMotor = 0;
         L_MOT1_ON = 0;
         motorResetTicks = getTicks100ms();
-        overCurrentStartTicks = 0;
-        underCurrentStartTicks = 0;
-        overCurrentFlag = 0;
-        dryRunState = 0;
-        resetMotorCurrentFilter();
-
-        /* Relay switching causes inductive spikes / EMI that can corrupt the
-           bit-banged TM1637 protocol.  Wait for the noise to settle, then
-           re-initialise the display communication and push cached data. */
-        {   unsigned long settle = getTicks100ms();
-            while ((getTicks100ms() - settle) < 20) ; /* 200 ms settling delay */
-        }
-        TM1637_init(1, 5);
-        TM1637_Write6Digits();
+        resetCTProtection();
+        settleDisplayAfterRelay();
     }
 }
 
@@ -2017,6 +1768,9 @@ static void Handle_ButtonPresses(void)
                     disableMotorOffTimer();
                     motor1InRest = 0;
                     motor2InRest = 0;
+                    preStartOffDone = 0;
+                    preStartOffMotor = 0;
+                    preStartOffFromBoot = 0;
                     dryRunResetInitFlag = 0;
                     motorOffInitFlag = 0;
 
@@ -2040,6 +1794,9 @@ static void Handle_ButtonPresses(void)
                 disableMotorOffTimer();
                 motor1InRest = 0;
                 motor2InRest = 0;
+                preStartOffDone = 0;
+                preStartOffMotor = 0;
+                preStartOffFromBoot = 0;
                 dryRunResetInitFlag = 0;
                 motorOffInitFlag = 0;
 
@@ -2080,6 +1837,7 @@ static void Handle_ButtonPresses(void)
             // L_MODE_SEL = MODE_LED_MANUAL_RED;
             state = MOTOR_OFF_MANUAL;
             motor1InRest = motor2InRest = 0; // Clear ALT rest flags on mode switch
+            preStartOffDone = preStartOffMotor = preStartOffFromBoot = 0;
             TM1637_WriteString(1, "MOD");
             TM1637_WriteString(2, "MAN");
             L_MODE_AUTO = 1;
@@ -2100,15 +1858,24 @@ static void Handle_ButtonPresses(void)
     }
 }
 
+static unsigned char getPendingMotorChannel(void);
+
 static void StateHandler_BootStart(void)
 {
     if (GlobalSettings.workMode == WORKING_MODE_AUTO)
     {
         printf("\r\nState:BOOT_START");
         motor1InRest = motor2InRest = 0; // Clear ALT rest flags on boot
+        preStartOffDone = preStartOffMotor = preStartOffFromBoot = 0;
         if (motorOffTime_val)
         {
-            printf("\r\nPending Motor Off Time: %ld", motorOffTime_val);
+            printf("\r\nPending Motor Off Time: %u", motorOffTime_val);
+            motorResetTicks = getTicks100ms();
+            if (GlobalSettings.offTimeFirst)
+            {
+                preStartOffFromBoot = 1;
+                preStartOffMotor = getPendingMotorChannel();
+            }
             state = MOTOR_OFF_RESET_DELAY;
         }
         else
@@ -2157,6 +1924,56 @@ static void StateHandler_MotorOnDelay(void)
     }
 }
 
+static void handleDryRunTrip(void)
+{
+    if (GlobalSettings.dualMotorEnable)
+    {
+        if (runningMotor == 1)
+        {
+            motor1FaultFlag = 1;
+            lastDryRunMotor = 1;
+        }
+        if (runningMotor == 2)
+        {
+            motor2FaultFlag = 1;
+            lastDryRunMotor = 2;
+        }
+
+        Motor1_Off();
+        Motor2_Off();
+
+        dryRunBuzzerActive = 1;
+        dryRunBuzzerStartTicks = getTicks100ms();
+
+        if (GlobalSettings.motorMode == MOTOR_MODE_SUM || GlobalSettings.motorMode == MOTOR_MODE_BOR)
+        {
+            state = MOTOR_OFF_DRY_RUN_FAULT;
+            printf("\r\nDry Run Fault");
+        }
+        else if ((motor1FaultFlag && motor2FaultFlag) ||
+                 (motor2FaultFlag && sumpLevel <= 25) ||
+                 (motor1FaultFlag && GlobalSettings.motorMode == MOTOR_MODE_SAL && sumpLevel <= 25))
+        {
+            state = MOTOR_OFF_DRY_RUN_FAULT;
+            printf("\r\nDry Run Fault All");
+        }
+        else
+        {
+            state = MOTOR_ON; // Recycle with delay to switch to secondary motor
+        }
+    }
+    else
+    {
+        state = MOTOR_OFF_DRY_RUN_FAULT;
+        lastDryRunMotor = 1;
+        Motor1_Off();
+        Motor2_Off();
+        dryRunBuzzerActive = 1;
+        dryRunBuzzerStartTicks = getTicks100ms();
+        printf("\r\nDry Run Fault");
+    }
+}
+
 static void StateHandler_PrimaryDryRunCheck(void)
 {
     printf("\r\nST:PRI_DRY");
@@ -2192,52 +2009,7 @@ static void StateHandler_PrimaryDryRunCheck(void)
                 }
                 else
                 {
-                    if (GlobalSettings.dualMotorEnable)
-                    {
-                        if (runningMotor == 1)
-                        {
-                            motor1FaultFlag = 1;
-                            lastDryRunMotor = 1;
-                        }
-                        if (runningMotor == 2)
-                        {
-                            motor2FaultFlag = 1;
-                            lastDryRunMotor = 2;
-                        }
-
-                        Motor1_Off();
-                        Motor2_Off();
-
-                        dryRunBuzzerActive = 1;
-                        dryRunBuzzerStartTicks = getTicks100ms();
-
-                        if (GlobalSettings.motorMode == MOTOR_MODE_SUM || GlobalSettings.motorMode == MOTOR_MODE_BOR)
-                        {
-                            state = MOTOR_OFF_DRY_RUN_FAULT;
-                            printf("\r\nDry Run Fault (Non-Alternating Mode)");
-                        }
-                        else if ((motor1FaultFlag && motor2FaultFlag) ||
-                                 (motor2FaultFlag && sumpLevel <= 25) ||
-                                 (motor1FaultFlag && GlobalSettings.motorMode == MOTOR_MODE_SAL && sumpLevel <= 25))
-                        {
-                            state = MOTOR_OFF_DRY_RUN_FAULT;
-                            printf("\r\nAll Motors Failed");
-                        }
-                        else
-                        {
-                            state = MOTOR_ON; // Recycle with delay to switch to secondary motor
-                        }
-                    }
-                    else
-                    {
-                        state = MOTOR_OFF_DRY_RUN_FAULT;
-                        lastDryRunMotor = 1;
-                        Motor1_Off();
-                        Motor2_Off();
-                        dryRunBuzzerActive = 1;
-                        dryRunBuzzerStartTicks = getTicks100ms();
-                        printf("\r\nDry Run Fault");
-                    }
+                    handleDryRunTrip();
                 }
             }
             else if (!dryRunState)
@@ -2290,6 +2062,7 @@ static void StateHandler_DryRunFault(void)
             motor1FaultFlag = motor2FaultFlag = 0; // Clear faults
             lastDryRunMotor = 0;
             motor1InRest = motor2InRest = 0; // Clear ALT rest flags
+            preStartOffDone = preStartOffMotor = preStartOffFromBoot = 0;
         }
         if (reset_press_count)
         {
@@ -2297,6 +2070,7 @@ static void StateHandler_DryRunFault(void)
             motor1FaultFlag = motor2FaultFlag = 0; // Clear faults
             lastDryRunMotor = 0;
             motor1InRest = motor2InRest = 0; // Clear ALT rest flags
+            preStartOffDone = preStartOffMotor = preStartOffFromBoot = 0;
             reset_press_count = 0;
             printf("\r\nDR RST Over");
         }
@@ -2334,52 +2108,7 @@ static void StateHandler_SecondaryDryRunCheck(void)
         }
         else if (GlobalSettings.ctEnable || GlobalSettings.dryRunTimeOut)
         {
-            if (GlobalSettings.dualMotorEnable)
-            {
-                if (runningMotor == 1)
-                {
-                    motor1FaultFlag = 1;
-                    lastDryRunMotor = 1;
-                }
-                if (runningMotor == 2)
-                {
-                    motor2FaultFlag = 1;
-                    lastDryRunMotor = 2;
-                }
-
-                Motor1_Off();
-                Motor2_Off();
-
-                dryRunBuzzerActive = 1;
-                dryRunBuzzerStartTicks = getTicks100ms();
-
-                if (GlobalSettings.motorMode == MOTOR_MODE_SUM || GlobalSettings.motorMode == MOTOR_MODE_BOR)
-                {
-                    state = MOTOR_OFF_DRY_RUN_FAULT;
-                    printf("\r\nDry Run Fault (Non-Alternating Mode)");
-                }
-                else if ((motor1FaultFlag && motor2FaultFlag) ||
-                         (motor2FaultFlag && sumpLevel <= 25) ||
-                         (motor1FaultFlag && GlobalSettings.motorMode == MOTOR_MODE_SAL && sumpLevel <= 25))
-                {
-                    state = MOTOR_OFF_DRY_RUN_FAULT;
-                    printf("\r\nDry Run Fault All");
-                }
-                else
-                {
-                    state = MOTOR_ON;
-                }
-            }
-            else
-            {
-                state = MOTOR_OFF_DRY_RUN_FAULT;
-                lastDryRunMotor = 1;
-                Motor1_Off();
-                Motor2_Off();
-                dryRunBuzzerActive = 1;
-                dryRunBuzzerStartTicks = getTicks100ms();
-                printf("\r\nDry Run Fault");
-            }
+            handleDryRunTrip();
         }
         else
         {
@@ -2472,8 +2201,16 @@ static void StateHandler_MotorOff(void)
             Motor1_Off();
             Motor2_Off();
 
+            // Off-Time-First (OTF) mode: OFF countdown runs BEFORE Motor ON, not after Motor OFF
+            if (GlobalSettings.offTimeFirst)
+            {
+                preStartOffDone = 0;
+                preStartOffMotor = 0;
+                preStartOffFromBoot = 0;
+                state = MOTOR_OFF_SYSTEM_IDLE;
+            }
             // Dual Motor: Per-motor independent rest
-            if (GlobalSettings.dualMotorEnable && currentOffTime)
+            else if (GlobalSettings.dualMotorEnable && currentOffTime)
             {
                 // Mark the stopped motor as resting
                 if (stoppedMotor == 2)
@@ -2533,7 +2270,7 @@ static void StateHandler_MotorOffResetDelay(void)
     printf("\r\nState:MOTOR_OFF_RESET_DELAY");
     flowLEDsMotorOff();
 
-    if (GlobalSettings.dualMotorEnable)
+    if (GlobalSettings.dualMotorEnable && !GlobalSettings.offTimeFirst)
     {
         updateALTRestTimers();
         if (isALTMotorAvailable())
@@ -2648,7 +2385,7 @@ static void StateHandler_SensorError(void)
 void wlcLoop(void)
 {
     Handle_ButtonPresses();
-    if (GlobalSettings.dualMotorEnable)
+    if (GlobalSettings.dualMotorEnable && !GlobalSettings.offTimeFirst)
     {
         updateALTRestTimers();
     }
@@ -3013,13 +2750,94 @@ void startSelectedMotor(void)
 #endif
 }
 
+static unsigned char getPendingMotorChannel(void)
+{
+#ifdef MINIMUM_FUNCTIONALITY
+    return 1;
+#else
+    if (!GlobalSettings.dualMotorEnable)
+    {
+        return 1;
+    }
+
+    switch (GlobalSettings.motorMode)
+    {
+    case MOTOR_MODE_SUM:
+        return motor1FaultFlag ? 0 : 1;
+
+    case MOTOR_MODE_BOR:
+        return motor2FaultFlag ? 0 : 2;
+
+    case MOTOR_MODE_ACO:
+        if (motor1FaultFlag && !motor2FaultFlag) return 2;
+        if (motor2FaultFlag && !motor1FaultFlag) return (sumpLevel > 25) ? 1 : 0;
+        if (motor1FaultFlag && motor2FaultFlag) return 0;
+        return (sumpLevel <= 25) ? 2 : 1;
+
+    case MOTOR_MODE_ALT:
+    case MOTOR_MODE_ACC:
+        if (motor1FaultFlag && !motor2FaultFlag) return 2;
+        if (motor2FaultFlag && !motor1FaultFlag) return (sumpLevel > 25) ? 1 : 0;
+        if (motor1FaultFlag && motor2FaultFlag) return 0;
+        if (motorAlternateFlag) return 2;
+        return (sumpLevel > 25) ? 1 : 2;
+
+    case MOTOR_MODE_SAL:
+        if (motor1FaultFlag && !motor2FaultFlag) return (sumpLevel > 25) ? 2 : 0;
+        if (motor2FaultFlag && !motor1FaultFlag) return (sumpLevel > 25) ? 1 : 0;
+        if (motor1FaultFlag && motor2FaultFlag) return 0;
+        if (sumpLevel <= 25) return 0;
+        return motorAlternateFlag ? 2 : 1;
+
+    case MOTOR_MODE_COM:
+    {
+        unsigned char tankNotFull = GlobalSettings.dualTankEnable
+            ? !(GlobalSensorCount.stateT50 && GlobalSensorCount.stateT100)
+            : (tankLevel < 100);
+        if (sumpLevel < 25) return (!motor2FaultFlag) ? 2 : 0;
+        if (sumpLevel >= 25 && tankNotFull && !motor1FaultFlag) return 1;
+        if (!motor2FaultFlag && sumpLevel < 100) return 2;
+        return 0;
+    }
+
+    default:
+        return 1;
+    }
+#endif
+}
+
+static void requestMotorStart(unsigned char fromBoot)
+{
+    if (GlobalSettings.offTimeFirst && !preStartOffDone)
+    {
+        unsigned char targetMotor = getPendingMotorChannel();
+        unsigned int offTime = (targetMotor == 2) ? GlobalSettings.motorOffTime2 : GlobalSettings.motorOffTime1;
+        if (targetMotor != 0 && offTime > 0)
+        {
+            preStartOffMotor = targetMotor;
+            preStartOffFromBoot = fromBoot;
+            state = MOTOR_OFF_RESET_DELAY;
+            motorResetTicks = getTicks100ms();
+            enableMotorOffTimer(offTime);
+            printf("\r\nPre-Start OFF: M%d %u min", (int)targetMotor, offTime);
+            return;
+        }
+    }
+    preStartOffDone = 0;
+    preStartOffMotor = 0;
+    preStartOffFromBoot = 0;
+    state = MOTOR_ON;
+    state_ticks_100ms = getTicks100ms();
+    motorOnInitFlag = 0;
+}
+
 unsigned int checkMotorOnConditions(void)
 {
     unsigned int ret_val = 0;
 
     if (GlobalSettings.dualTankEnable == 0)
     {
-        if (state == BOOT_START)
+        if (state == BOOT_START || preStartOffFromBoot)
         {
             printf("\r\nBoot Motor Start1");
 #ifdef MINIMUM_FUNCTIONALITY
@@ -3030,15 +2848,16 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nBoot Motor Start2");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(1);
                     ret_val = 1;
                 }
             }
             else
             {
+                preStartOffDone = 0;
+                preStartOffMotor = 0;
+                preStartOffFromBoot = 0;
                 state = MOTOR_OFF_SYSTEM_IDLE;
             }
             return ret_val;
@@ -3053,10 +2872,8 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nCOM: M1 in Rest -> Filling Sump via Bore (B2S)");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(0);
                     ret_val = 1;
                 }
                 return ret_val;
@@ -3068,10 +2885,8 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motor2FaultFlag && !motor2InRest && !motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nCOM: Tank>=50, Filling Sump");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(0);
                     ret_val = 1;
                 }
                 return ret_val;
@@ -3081,10 +2896,8 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motor2FaultFlag && !motor2InRest && !motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nCOM: Sump Empty -> Start Bore");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(0);
                     ret_val = 1;
                 }
                 return ret_val;
@@ -3095,10 +2908,8 @@ unsigned int checkMotorOnConditions(void)
         {
             if (!motorState)
             {
-                state = MOTOR_ON;
                 printf("\r\nACO/BOR motor start");
-                state_ticks_100ms = getTicks100ms();
-                motorOnInitFlag = 0;
+                requestMotorStart(0);
                 ret_val = 1;
                 sumpEmptyDetectFlag = 0;
             }
@@ -3109,10 +2920,8 @@ unsigned int checkMotorOnConditions(void)
         {
             if (!(GlobalSettings.motorMode == MOTOR_MODE_COM && motor1FaultFlag) && !motorState)
             {
-                state = MOTOR_ON;
                 printf("\r\nMotor start");
-                state_ticks_100ms = getTicks100ms();
-                motorOnInitFlag = 0;
+                requestMotorStart(0);
                 ret_val = 1;
                 sumpEmptyDetectFlag = 0;
             }
@@ -3128,10 +2937,8 @@ unsigned int checkMotorOnConditions(void)
 
             if (!isFaulted && !motorState)
             {
-                state = MOTOR_ON;
                 printf("\r\nmotor start");
-                state_ticks_100ms = getTicks100ms();
-                motorOnInitFlag = 0;
+                requestMotorStart(0);
                 ret_val = 1;
                 sumpEmptyDetectFlag = 0;
             }
@@ -3140,11 +2947,9 @@ unsigned int checkMotorOnConditions(void)
         {
             if (!(GlobalSettings.motorMode == MOTOR_MODE_COM && motor1FaultFlag) && !motorState)
             {
-                state = MOTOR_ON;
                 sumpFullTankNotFufllFlag = 1;
                 printf("\r\nmotor start");
-                state_ticks_100ms = getTicks100ms();
-                motorOnInitFlag = 0;
+                requestMotorStart(0);
                 ret_val = 1;
                 sumpEmptyDetectFlag = 0;
             }
@@ -3155,6 +2960,8 @@ unsigned int checkMotorOnConditions(void)
 #ifndef MINIMUM_FUNCTIONALITY
             Motor2_Off();
 #endif
+            preStartOffDone = 0;
+            preStartOffMotor = 0;
             state = MOTOR_OFF_SYSTEM_IDLE;
             ret_val = 0;
         }
@@ -3164,7 +2971,7 @@ unsigned int checkMotorOnConditions(void)
         unsigned char dualTankLow = ((GlobalSensorCount.stateT25 == 0) || (GlobalSensorCount.stateT75 == 0));
 
         // Boot start logic for dual tank
-        if (state == BOOT_START)
+        if (state == BOOT_START || preStartOffFromBoot)
         {
             printf("\r\nBoot Motor Start DualTank");
 #ifdef MINIMUM_FUNCTIONALITY
@@ -3175,15 +2982,16 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nBoot Motor Start DualTank2");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(1);
                     ret_val = 1;
                 }
             }
             else
             {
+                preStartOffDone = 0;
+                preStartOffMotor = 0;
+                preStartOffFromBoot = 0;
                 state = MOTOR_OFF_SYSTEM_IDLE;
             }
             return ret_val;
@@ -3198,10 +3006,8 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nCOM DT: M1 in Rest -> Filling Sump via Bore (B2S)");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(0);
                     ret_val = 1;
                 }
                 return ret_val;
@@ -3211,10 +3017,8 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motor2FaultFlag && !motor2InRest && !motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nCOM DT: Sump Empty -> Bore to Sump");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(0);
                     ret_val = 1;
                 }
                 return ret_val;
@@ -3224,10 +3028,8 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motor1FaultFlag && !motor1InRest && !motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nCOM DT: Sump Ready -> Sump to Tank");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(0);
                     ret_val = 1;
                 }
                 return ret_val;
@@ -3237,15 +3039,15 @@ unsigned int checkMotorOnConditions(void)
             {
                 if (!motor2FaultFlag && !motor2InRest && !motorState)
                 {
-                    state = MOTOR_ON;
                     printf("\r\nCOM DT: Tank>=50, Filling Sump");
-                    state_ticks_100ms = getTicks100ms();
-                    motorOnInitFlag = 0;
+                    requestMotorStart(0);
                     ret_val = 1;
                 }
                 return ret_val;
             }
             // No COM trigger matched → idle
+            preStartOffDone = 0;
+            preStartOffMotor = 0;
             state = MOTOR_OFF_SYSTEM_IDLE;
             return ret_val;
         }
@@ -3255,10 +3057,8 @@ unsigned int checkMotorOnConditions(void)
         {
             if (!motorState)
             {
-                state = MOTOR_ON;
                 printf("\r\nACO/BOR DT motor start");
-                state_ticks_100ms = getTicks100ms();
-                motorOnInitFlag = 0;
+                requestMotorStart(0);
                 ret_val = 1;
                 sumpEmptyDetectFlag = 0;
             }
@@ -3268,17 +3068,15 @@ unsigned int checkMotorOnConditions(void)
         if (dualTankLow && (sumpLevel >= 50) && (sumpEmptyDetectFlag) && (GlobalSensorCount.stateS100 + GlobalSensorCount.stateS75 + GlobalSensorCount.stateS50 + GlobalSensorCount.stateS25 > 1))
         {
             printf("\r\nMotor start");
-            state = MOTOR_ON;
-            state_ticks_100ms = getTicks100ms();
-            motorOnInitFlag = 0;
+            requestMotorStart(0);
+            ret_val = 1;
             sumpEmptyDetectFlag = 0;
         }
         else if (dualTankLow && (sumpLevel > 0) && ((!sumpEmptyDetectFlag)))
         {
             printf("\r\nMotor start");
-            state = MOTOR_ON;
-            state_ticks_100ms = getTicks100ms();
-            motorOnInitFlag = 0;
+            requestMotorStart(0);
+            ret_val = 1;
             sumpEmptyDetectFlag = 0;
         }
         else
@@ -3287,6 +3085,8 @@ unsigned int checkMotorOnConditions(void)
 #ifndef MINIMUM_FUNCTIONALITY
             Motor2_Off();
 #endif
+            preStartOffDone = 0;
+            preStartOffMotor = 0;
             state = MOTOR_OFF_SYSTEM_IDLE;
             ret_val = 0;
         }
@@ -3301,6 +3101,12 @@ unsigned int checkMotorOnConditions(void)
             if (voltageFaultCount > 5)
             {
                 ret_val = 0;
+                preStartOffDone = 0;
+                preStartOffMotor = 0;
+                if (motorOffTime_val)
+                {
+                    disableMotorOffTimer();
+                }
                 state = MOTOR_OFF_VOLTAGE_FAULT;
                 voltageFaultTicks = getTicks100ms();
             }
@@ -3318,13 +3124,13 @@ unsigned int checkMotorResetTimeOut(void)
     long tempOffTime = 0;
     if (motorOffTime_val)
     {
-        tempOffTime = motorOffTime_val - ((getTicks100ms() - motorResetTicks) / 10);
+        tempOffTime = (long)motorOffTime_val - (long)((getTicks100ms() - motorResetTicks) / 10);
         if ((((getTicks100ms() - motorResetTicks) / 10) % (60 * 1) == 0))
         {
             // Elapsed minute, update value in EEPROM every 1 minutes
             if (((getTicks100ms() - motorResetTicks) / 10) > 10)
             {
-                updateMotorOffRemainingRemainingTime(motorOffTime_val - ((getTicks100ms() - motorResetTicks) / 10));
+                updateMotorOffRemainingRemainingTime(tempOffTime);
                 _delay_ms(1200);
             }
         }
@@ -3333,6 +3139,11 @@ unsigned int checkMotorResetTimeOut(void)
         {
             printf("\r\nMotorResetTimeOver");
             state_ticks_100ms = getTicks100ms();
+            if (GlobalSettings.offTimeFirst)
+            {
+                preStartOffDone = 1;
+            }
+            preStartOffMotor = 0;
             state = MOTOR_OFF_SYSTEM_IDLE;
             ret_val = 1;
             disableMotorOffTimer();
