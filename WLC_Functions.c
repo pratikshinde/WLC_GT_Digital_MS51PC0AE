@@ -1255,6 +1255,7 @@ void configSettings(void)
     }
 
     writeSettingEEPROM();
+    disableMotorOffTimer();
 }
 
 void readSettingsEEPROM(void)
@@ -1372,12 +1373,12 @@ void readSettingsMotorOffRemainingEEPROM(void)
 {
     Read_DATAFLASH_ARRAY(0x7F80, (unsigned char *)&GlobalMotorOffTimeStruct, sizeof(GlobalMotorOffTimeStruct)); // read structure
 
-    printf("\r\nST: %d ", GlobalMotorOffTimeStruct.state);
-    printf("\r\nST2: %d", GlobalMotorOffTimeStruct.state2);
+    printf("\r\nST: %d ", (int)GlobalMotorOffTimeStruct.state);
+    printf("\r\nST2: %d", (int)GlobalMotorOffTimeStruct.state2);
     if ((GlobalMotorOffTimeStruct.state == 1) && (GlobalMotorOffTimeStruct.state2 == 39))
     {
-        printf("\r\nEnabled: %d", GlobalMotorOffTimeStruct.motorOffTimeEnabled);
-        printf("\r\nRemaining: %d", GlobalMotorOffTimeStruct.motorOffTimeRemainingTime);
+        printf("\r\nEnabled: %d", (int)GlobalMotorOffTimeStruct.motorOffTimeEnabled);
+        printf("\r\nRemaining: %ld", GlobalMotorOffTimeStruct.motorOffTimeRemainingTime);
         motorOffTime_val = GlobalMotorOffTimeStruct.motorOffTimeRemainingTime;
     }
     else
@@ -1867,7 +1868,7 @@ static void StateHandler_BootStart(void)
         printf("\r\nState:BOOT_START");
         motor1InRest = motor2InRest = 0; // Clear ALT rest flags on boot
         preStartOffDone = preStartOffMotor = preStartOffFromBoot = 0;
-        if (motorOffTime_val)
+        if (motorOffTime_val && (GlobalSettings.motorOffTime1 > 0 || (GlobalSettings.dualMotorEnable && GlobalSettings.motorOffTime2 > 0)))
         {
             printf("\r\nPending Motor Off Time: %u", motorOffTime_val);
             motorResetTicks = getTicks100ms();
@@ -1880,6 +1881,10 @@ static void StateHandler_BootStart(void)
         }
         else
         {
+            if (motorOffTime_val)
+            {
+                disableMotorOffTimer();
+            }
             if (checkMotorOnConditions())
             {
                 printf("\r\nMotor On");
@@ -2722,7 +2727,7 @@ void startSelectedMotor(void)
                     state = MOTOR_OFF_DRY_RUN_FAULT;
                 }
             }
-            else if (sumpLevel >= 25 && tankNotFull && !motor1InRest && !motor1FaultFlag) // Water present in sump, and tank not full, and M1 not resting/faulted
+            else if (sumpLevel >= 50 && tankNotFull && !motor1InRest && !motor1FaultFlag) // Sump >= 50%, tank not full, and M1 not resting/faulted
             {
                 Motor1_On(); // Fill Tank from Sump (STT)
             }
@@ -2795,7 +2800,7 @@ static unsigned char getPendingMotorChannel(void)
             ? !(GlobalSensorCount.stateT50 && GlobalSensorCount.stateT100)
             : (tankLevel < 100);
         if (sumpLevel < 25) return (!motor2FaultFlag) ? 2 : 0;
-        if (sumpLevel >= 25 && tankNotFull && !motor1FaultFlag) return 1;
+        if (sumpLevel >= 50 && tankNotFull && !motor1FaultFlag) return 1;
         if (!motor2FaultFlag && sumpLevel < 100) return 2;
         return 0;
     }
@@ -3247,7 +3252,7 @@ unsigned int checkMotorOffConditions(void)
                             ret_val = 1;
                             motorOffBySensorFlag = 1;
                         }
-                        else if (!motor1InRest && (GlobalSettings.motorOffTime1 > 0 || GlobalSettings.motorOffTime2 > 0) && sumpLevel >= 25 && tankNotFull)
+                        else if (!motor1InRest && (GlobalSettings.motorOffTime1 > 0 || GlobalSettings.motorOffTime2 > 0) && sumpLevel >= 50 && tankNotFull)
                         {
                             printf("\r\nCOM: M1 Rest Done - M2 Off for M1");
                             state_ticks_100ms = getTicks100ms();
@@ -3305,7 +3310,7 @@ unsigned int checkMotorOffConditions(void)
                             ret_val = 1;
                             motorOffBySensorFlag = 1;
                         }
-                        else if (!motor1InRest && (GlobalSettings.motorOffTime1 > 0 || GlobalSettings.motorOffTime2 > 0) && sumpLevel >= 25 && dualTankNotFull)
+                        else if (!motor1InRest && (GlobalSettings.motorOffTime1 > 0 || GlobalSettings.motorOffTime2 > 0) && sumpLevel >= 50 && dualTankNotFull)
                         {
                             printf("\r\nCOM DT: M1 Rest Done - M2 Off for M1");
                             state_ticks_100ms = getTicks100ms();

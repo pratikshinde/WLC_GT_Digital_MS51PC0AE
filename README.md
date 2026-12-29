@@ -314,6 +314,16 @@ The firmware has recently undergone a comprehensive stability and logic audit to
 - **ROM Optimization & Code Deduplication**:
     - Consolidated duplicated display, relay settling, and dry-run trip routines (`displayEditParamValue()`, `displaySumpStatus()`, `displayRunningMotorLabel()`, `finishMotorOn()`, `settleDisplayAfterRelay()`, and `handleDryRunTrip()`), keeping both full dual-motor and single-motor builds within the 32 KB flash budget with 0 errors and 0 warnings.
 
+### Changes Made on December 29, 2026 (2026-12-29)
+
+- **COB Mode (`MOTOR_MODE_COM`) M1 Sump Start Threshold**:
+    - Updated Motor 1 (Sump → Tank) start threshold from `sumpLevel >= 25` to `sumpLevel >= 50` in `startSelectedMotor()`, `getPendingMotorChannel()`, and the M2-to-M1 handoff in `checkMotorOffConditions()` so Motor 2 continues filling the sump until it reaches at least 50% before handing off to Motor 1.
+- **Persisted Off-Timer Cleanup & Boot Guard**:
+    - Called `disableMotorOffTimer()` at the end of `configSettings()` so saving updated configuration clears any stale persisted off-timer in DataFlash (`0x7F80`) and RAM.
+    - Guarded `StateHandler_BootStart()` to only resume `motorOffTime_val` when `MF1 > 0` (or `DM == 1 && MF2 > 0`); otherwise clears the stale timer and proceeds directly to `checkMotorOnConditions()`.
+    - Fixed Keil C51 `printf` casts/format specifiers in `readSettingsMotorOffRemainingEEPROM()` (`(int)` for `char` fields and `%ld` for `motorOffTimeRemainingTime`).
+
+
 
 
 
